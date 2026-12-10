@@ -2,6 +2,8 @@
 
 一键导出**你自己电脑上**的微信 4.x 聊天记录：自动关闭微信 → 自动重启 → 自动 hook 抓数据库密钥 → 自动点击登录按钮 → 全量解密 → 生成统计报告。
 
+> 仓库：<https://github.com/Calmgh/wechat-dump-lazy> · Windows 10/11 x64 · 全程本地，不联网
+
 > ⚠️ 只处理你本人设备、本人账号、你有权访问的数据。使用前请读 [DISCLAIMER.md](DISCLAIMER.md)。
 
 ---
