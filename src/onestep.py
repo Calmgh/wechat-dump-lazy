@@ -224,7 +224,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="seconds to wait before trying the login button")
     p.add_argument("--max-clicks", type=int, default=10, help="login button attempts")
     p.add_argument("--no-decrypt", action="store_true", help="extract the key only")
+    p.add_argument("--no-welink", action="store_true",
+                   help="do not try to point a running WeLink at the fresh dump")
+    p.add_argument("--welink-url", default="http://127.0.0.1:8080",
+                   help="WeLink backend base URL (default http://127.0.0.1:8080)")
     p.add_argument("--resume", action="store_true", help="skip already-decrypted databases")
+    p.add_argument("--keep-wal", action="store_true",
+                   help="keep SQLCipher's WAL header (default: convert to rollback journal "
+                        "so read-only consumers like WeLink can open the files)")
     p.add_argument("--no-install", action="store_true", help="do not auto-install dependencies")
     p.add_argument("--list", action="store_true", help="list detected accounts and exit")
     p.add_argument("--list-buttons", action="store_true", help="debug: dump UIA buttons")
@@ -232,6 +239,45 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-y", "--yes", action="store_true", help="do not prompt")
     p.add_argument("-v", "--verbose", action="store_true")
     return p
+
+
+def configure_welink(data_dir: str, base: str = "http://127.0.0.1:8080",
+                     verbose: bool = True) -> dict | None:
+    """Point a running WeLink instance at the decrypted store.
+
+    Uses POST /api/app/setup directly. The /api/app/data-preflight endpoint that
+    WeLink's setup wizard relies on can report "cannot read SQLite structure"
+    for perfectly valid databases (observed on WeLink 0.4.3); setup itself
+    writes the config and reconnects fine, so we skip the broken precheck.
+    """
+    import json as _json
+    import urllib.error
+    import urllib.request
+
+    def call(path: str, payload: dict | None, method: str = "POST"):
+        data = _json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(
+            f"{base}{path}", data=data, method=method,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return _json.loads(resp.read().decode("utf-8") or "{}")
+
+    try:
+        call("/api/app/setup", {"data_dir": data_dir, "log_dir": ""})
+        info = call("/api/app/info", None, "GET")
+        health = call("/api/health", None, "GET")
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        if verbose:
+            log(f"   WeLink not reachable at {base}: {exc}")
+        return None
+
+    ok = bool(info.get("ready")) and health.get("db_connected", 0) > 0
+    if verbose:
+        state = "connected" if ok else "NOT connected"
+        log(f"   WeLink {state}: data_dir={info.get('data_dir')} "
+            f"dbs={health.get('db_connected')} ready={info.get('ready')}")
+    return {"ok": ok, "info": info, "health": health}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -301,7 +347,8 @@ def main(argv: list[str] | None = None) -> int:
     out_root = os.path.abspath(args.out)
     target = os.path.join(out_root, "decrypted")
     result = decrypt.decrypt_tree(key, db_storage, target,
-                                 resume=args.resume, verbose=args.verbose)
+                                 resume=args.resume, verbose=args.verbose,
+                                 rollback_journal=not args.keep_wal)
     log(f"   {result['decrypted']}/{result['total']} decrypted, "
         f"{result['skipped']} skipped"
         + (f", {result['resumed']} already present" if result["resumed"] else ""))
@@ -318,11 +365,22 @@ def main(argv: list[str] | None = None) -> int:
     log(f"   chats: {c['total']:,} total / {c['groups']:,} groups / {c['private']:,} private")
     log(f"   report: {md_path}")
 
+    welink = None
+    if not args.no_welink:
+        log("\n[+] WeLink integration")
+        welink = configure_welink(target, base=args.welink_url, verbose=True)
+
     log("\n" + "=" * 62)
     log("  done")
     log(f"  plaintext store : {target}")
     log(f"  report          : {md_path}")
     log(f"  raw key cache   : {KEY_PATH}  (do not share)")
+    if welink and welink["ok"]:
+        log(f"  WeLink          : connected ({welink['health'].get('db_connected')} dbs)")
+    elif welink is not None:
+        log("  WeLink          : reachable but not connected, check the app")
+    else:
+        log("  WeLink          : not running (start it and re-run, or configure the dir manually)")
     log("=" * 62)
     return 0
 

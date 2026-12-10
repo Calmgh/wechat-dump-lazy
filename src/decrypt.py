@@ -4,6 +4,7 @@ from __future__ import annotations
 import glob
 import hashlib
 import os
+import sqlite3
 import tempfile
 
 try:
@@ -67,8 +68,37 @@ def decrypt_db(raw: bytes, src: str, dst: str) -> bool:
     return True
 
 
+def normalize_journal_mode(path: str) -> str | None:
+    """Convert a decrypted db from WAL to rollback-journal mode.
+
+    SQLCipher mirrors WeChat's WAL header, so freshly decrypted files carry
+    write/read version 2. Read-only consumers that issue
+    `PRAGMA journal_mode=OFF` on such a file (WeLink's sqlite layer does exactly
+    that) get SQLITE_IOERR: a read-only connection cannot checkpoint and switch
+    a WAL database. Converting once here removes that whole class of failure and
+    also drops the -wal/-shm leftovers.
+    """
+    try:
+        con = sqlite3.connect(path)
+        try:
+            mode = con.execute("PRAGMA journal_mode=DELETE").fetchone()[0]
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    for ext in ("-wal", "-shm"):
+        side = path + ext
+        if os.path.exists(side):
+            try:
+                os.remove(side)
+            except OSError:
+                pass
+    return mode
+
+
 def decrypt_tree(key_hex: str, db_storage: str, out_dir: str,
-                 resume: bool = False, verbose: bool = True) -> dict:
+                 resume: bool = False, verbose: bool = True,
+                 rollback_journal: bool = True) -> dict:
     """Decrypt every *.db under `db_storage` into `out_dir`, keeping subpaths."""
     raw = bytes.fromhex(key_hex)
     if len(raw) != 32:
@@ -91,6 +121,8 @@ def decrypt_tree(key_hex: str, db_storage: str, out_dir: str,
         try:
             if decrypt_db(raw, src, dst):
                 ok += 1
+                if rollback_journal:
+                    normalize_journal_mode(dst)
                 if verbose:
                     print(f"  OK   {rel}")
             else:

@@ -84,6 +84,9 @@ python src\onestep.py --data-root "D:\path\to\xwechat_files" --out "E:\dump"
 | `--max-clicks` | 10 | 最多点几次 |
 | `--no-decrypt` | 关 | 只提取密钥 |
 | `--resume` | 关 | 跳过已解密且未更新的文件 |
+| `--keep-wal` | 关 | 保留 SQLCipher 的 WAL 头（默认转 rollback journal，见下） |
+| `--no-welink` | 关 | 不自动对接正在运行的 WeLink |
+| `--welink-url` | `http://127.0.0.1:8080` | WeLink 后端地址 |
 | `--dry-run` | 关 | 演练：只识别不点击 |
 | `--list-buttons` | — | 调试：打印当前屏幕上所有 UIA 按钮 |
 
@@ -127,14 +130,32 @@ python src\onestep.py --data-root "D:\path\to\xwechat_files" --out "E:\dump"
 **解出来是最新数据吗？**
 SQLCipher 的 `-wal` 文件是加密的，本工具不解 WAL。微信正常运行时 WAL 会定期 checkpoint，通常只差最后几分钟的消息。
 
+**WeLink 报“无法读取 SQLite 结构，文件可能未解密、损坏或正在使用”**
+两个独立的原因，本工具都已处理：
+
+1. **WAL 头**。SQLCipher 解密出的库沿用微信的 WAL 标记（header `write_ver=2`）。WeLink 用只读连接执行 `PRAGMA journal_mode=OFF`，只读连接没法把 WAL 库切到 OFF，直接返回 `SQLITE_IOERR: disk I/O error`，于是报“无法读取结构”。本工具解密后会把每个库转成 rollback journal 模式（`--keep-wal` 可关闭）。
+2. **WeLink 0.4.3 的预检接口有缺陷**。`/api/app/data-preflight`（设置向导调的那个）在本机对**任何**文件都返回上述错误，包括 freshly created 的纯净 SQLite。实测它连文件都不打开。绕开它：本工具在解密后直接调 `POST /api/app/setup {"data_dir": ..., "log_dir": ""}`，配置写入后 `db_connected` 立刻正常。手动等效命令：
+
+```powershell
+$body = @{data_dir='<你的 dump>\decrypted'; log_dir=''} | ConvertTo-Json -Compress
+Invoke-WebRequest http://127.0.0.1:8080/api/app/setup -Method Post -Body $body -ContentType 'application/json'
+Invoke-WebRequest http://127.0.0.1:8080/api/app/info   # ready 应为 True
+Invoke-WebRequest http://127.0.0.1:8080/api/health     # db_connected 应大于 0
+```
+
 **杀微信会不会丢消息？**
 不会，消息在服务器和本地库里。关掉再开即可。
 
 ## 接到下游分析
 
-明文库是标准 SQLite，可以直接给分析工具用（都支持"选目录"）：
+明文库是标准 SQLite。工具跑完会**自动尝试**对接正在运行的 WeLink（`--no-welink` 可关）：
 
-- **WeLink** → 数据目录选 `dump\decrypted`
+```
+[+] WeLink integration
+   WeLink connected: data_dir=...\dump\decrypted dbs=5 ready=True
+```
+
+- **WeLink** → 自动写入配置并重连；也可手动把数据目录指到 `dump\decrypted`
 - **WechatVibe** → 自己读微信库，不需要本工具产物
 - 自建脚本 → `dump\decrypted\message\message_*.db`，每会话一张 `Msg_<md5(wxid)>` 表
 
