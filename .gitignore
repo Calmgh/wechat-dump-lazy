@@ -1,0 +1,25 @@
+# keep secrets and dumps out of git
+.cache/
+config.json
+dump/
+output/
+decrypted/
+*.db
+*.db-wal
+*.db-shm
+key*.txt
+!config.example.json
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store

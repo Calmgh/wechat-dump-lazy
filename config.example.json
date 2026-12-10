@@ -1,0 +1,5 @@
+{
+  "_comment": "Copy to config.json for defaults. Both fields are optional: the tool auto-detects and remembers them after the first run.",
+  "data_root": "C:\\Users\\<you>\\Documents\\xwechat_files",
+  "account": "wxid_xxxxxxxxxxxx_abcd"
+}
